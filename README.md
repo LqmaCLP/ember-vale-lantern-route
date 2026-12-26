@@ -1,5 +1,11 @@
 # Ember Vale — The Lantern Route
 
+[![make.fun bounty](https://make.fun/badge/best-open-world-game-20261224-0000.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000)
+[![rank](https://make.fun/badge/best-open-world-game-20261224-0000/LqmaCLP/ember-vale-lantern-route/rank.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000)
+[![reward](https://make.fun/badge/best-open-world-game-20261224-0000/LqmaCLP/ember-vale-lantern-route/reward.svg)](https://make.fun/bounty/best-open-world-game-20261224-0000)
+
+Entry for the make.fun bounty: https://make.fun/bounty/best-open-world-game-20261224-0000
+
 An original, complete, offline open-world game for desktop browsers. Cross a living valley on foot or by sun-cart, gather five Lantern Cores, wake the windmill, ride the glowing route through four checkpoints, and light the Star Observatory.
 
 All art, names, story, and sounds are original and generated in code. The game uses no external assets and makes no network requests.
