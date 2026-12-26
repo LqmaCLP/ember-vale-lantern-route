@@ -1,0 +1,517 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ember Vale — The Lantern Route</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='9' fill='%23ffb84d'/%3E%3C/svg%3E">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#10251f;font-family:Georgia,'Times New Roman',serif}
+  #game{display:block;width:100vw;height:100vh;cursor:crosshair}
+  #fallback{position:fixed;inset:0;display:none;place-items:center;color:#fff7df;background:#10251f;text-align:center;padding:24px}
+</style>
+</head>
+<body>
+<canvas id="game" aria-label="Ember Vale open world game"></canvas>
+<div id="fallback">Ember Vale needs a desktop browser with Canvas enabled.</div>
+<script>
+'use strict';
+/* Ember Vale — The Lantern Route
+   An original, offline, single-file open-world game. No assets or network requests. */
+const canvas=document.getElementById('game');
+const ctx=canvas.getContext('2d');
+if(!ctx)document.getElementById('fallback').style.display='grid';
+const TAU=Math.PI*2;
+const WORLD={w:3400,h:2500};
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const lerp=(a,b,t)=>a+(b-a)*t;
+const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+const angDiff=(a,b)=>Math.atan2(Math.sin(a-b),Math.cos(a-b));
+function mulberry(seed){return function(){seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const rnd=mulberry(20261227);
+const rr=(a,b)=>a+rnd()*(b-a);
+const pick=a=>a[Math.floor(rnd()*a.length)];
+
+let W=1280,H=720,DPR=1;
+function resize(){
+  DPR=Math.min(1.5,window.devicePixelRatio||1);
+  W=window.innerWidth;H=window.innerHeight;
+  canvas.width=Math.round(W*DPR);canvas.height=Math.round(H*DPR);
+  canvas.style.width=W+'px';canvas.style.height=H+'px';
+}
+addEventListener('resize',resize);resize();
+
+const LANDMARKS=[
+ {id:'port',name:'Sunmere Port',x:430,y:2050,icon:'⚓',color:'#ffd166'},
+ {id:'village',name:'Lantern Village',x:1120,y:1640,icon:'✦',color:'#ffb84d'},
+ {id:'lake',name:'Crystal Lake',x:1850,y:1510,icon:'≈',color:'#7ee0ff'},
+ {id:'windmill',name:'Windmill Hill',x:2380,y:980,icon:'✿',color:'#c8f169'},
+ {id:'foundry',name:'Ember Foundry',x:2780,y:1760,icon:'◆',color:'#ff7b54'},
+ {id:'observatory',name:'Star Observatory',x:2920,y:430,icon:'☾',color:'#cdb4ff'},
+ {id:'grove',name:'Whispering Grove',x:760,y:760,icon:'♣',color:'#8ce99a'},
+ {id:'falls',name:'Moonfall Falls',x:1640,y:520,icon:'≋',color:'#8ce8ff'}
+];
+const ROADS=[
+ [{x:250,y:2220},{x:430,y:2050},{x:760,y:1900},{x:1120,y:1640},{x:1450,y:1580},{x:1850,y:1510},{x:2200,y:1240},{x:2380,y:980},{x:2660,y:700},{x:2920,y:430}],
+ [{x:1120,y:1640},{x:1040,y:1250},{x:900,y:980},{x:760,y:760},{x:1120,y:600},{x:1640,y:520},{x:2200,y:560},{x:2920,y:430}],
+ [{x:1850,y:1510},{x:2250,y:1660},{x:2780,y:1760},{x:3050,y:2050}],
+ [{x:430,y:2050},{x:520,y:1500},{x:760,y:760}],
+ [{x:2380,y:980},{x:2620,y:1350},{x:2780,y:1760}]
+];
+const HOUSES=[];
+function addVillage(cx,cy,n,spread,palette){
+  for(let i=0;i<n;i++){
+    const a=i/n*TAU+rr(-.25,.25),d=rr(70,spread);
+    HOUSES.push({x:cx+Math.cos(a)*d,y:cy+Math.sin(a)*d*.72,w:rr(72,118),h:rr(58,92),roof:pick(palette),wall:pick(['#fff1cf','#ffe3b3','#f7d9c4','#e8f3d8']),rot:rr(-.18,.18),chimney:rnd()>.45});
+  }
+}
+addVillage(430,2050,9,260,['#b84a39','#315c7a','#d97742']);
+addVillage(1120,1640,14,330,['#c75146','#e09f3e','#52796f','#7f5539']);
+addVillage(2780,1760,8,250,['#6d3b47','#b84a39','#495867']);
+HOUSES.push({x:2920,y:430,w:150,h:118,roof:'#4a4e8f',wall:'#e9e4ff',rot:0,chimney:false,observatory:true});
+HOUSES.push({x:2380,y:980,w:92,h:150,roof:'#8a5a44',wall:'#fff1cf',rot:0,chimney:false,windmill:true});
+
+const TREES=[],ROCKS=[],FLOWERS=[],LAMPS=[],GRASS=[];
+function nearRoad(x,y,d){for(const road of ROADS)for(let i=0;i<road.length-1;i++){const a=road[i],b=road[i+1];const vx=b.x-a.x,vy=b.y-a.y;const t=clamp(((x-a.x)*vx+(y-a.y)*vy)/(vx*vx+vy*vy),0,1);if(Math.hypot(x-(a.x+vx*t),y-(a.y+vy*t))<d)return true}return false}
+function inLake(x,y){const dx=(x-1850)/430,dy=(y-1510)/250;return dx*dx+dy*dy<1}
+for(let i=0;i<420;i++){
+  const x=rr(50,WORLD.w-50),y=rr(50,WORLD.h-50);
+  if(inLake(x,y)||nearRoad(x,y,72))continue;
+  if(HOUSES.some(h=>Math.abs(x-h.x)<105&&Math.abs(y-h.y)<95))continue;
+  TREES.push({x,y,s:rr(.75,1.45),tone:pick(['#1f6f4a','#2d8a57','#3fa46a','#17614f','#7fb069']),pine:rnd()>.48,phase:rr(0,TAU)});
+}
+for(let i=0;i<130;i++){const x=rr(40,WORLD.w-40),y=rr(40,WORLD.h-40);if(!inLake(x,y))ROCKS.push({x,y,s:rr(8,30),rot:rr(0,TAU)})}
+for(let i=0;i<900;i++){const x=rr(20,WORLD.w-20),y=rr(20,WORLD.h-20);if(!inLake(x,y))FLOWERS.push({x,y,c:pick(['#ffd166','#ff8fab','#ffffff','#cdb4ff','#ffb84d']),s:rr(2,4.5)})}
+for(let i=0;i<1500;i++)GRASS.push({x:rr(0,WORLD.w),y:rr(0,WORLD.h),s:rr(5,13),a:rr(-.5,.5)});
+for(const road of ROADS)for(let i=0;i<road.length-1;i++){const a=road[i],b=road[i+1],steps=Math.floor(dist(a,b)/190);for(let s=1;s<steps;s++){const t=s/steps;LAMPS.push({x:lerp(a.x,b.x,t)+34,y:lerp(a.y,b.y,t)-24})}}
+
+const CORES=[
+ {x:690,y:1810,taken:false,name:'Harbor Core'},{x:1010,y:1450,taken:false,name:'Village Core'},
+ {x:1510,y:1690,taken:false,name:'Lakeshore Core'},{x:2140,y:1160,taken:false,name:'Hill Core'},
+ {x:2630,y:760,taken:false,name:'Star Core'}
+];
+const STARS=[];
+for(let i=0;i<42;i++){const x=rr(90,WORLD.w-90),y=rr(90,WORLD.h-90);if(!inLake(x,y))STARS.push({x,y,taken:false,phase:rr(0,TAU)})}
+const NPCS=[];
+const NPC_NAMES=['Mira','Tobin','Sella','Pax','Nia','Rook','Alba','Fen','Ilya','June','Orin','Tamsin'];
+for(let i=0;i<18;i++){
+  const home=pick(LANDMARKS);NPCS.push({name:NPC_NAMES[i%NPC_NAMES.length],x:home.x+rr(-220,220),y:home.y+rr(-160,160),tx:0,ty:0,t:rr(0,4),speed:rr(24,44),color:pick(['#e76f51','#2a9d8f','#e9c46a','#7b6fd6','#ef476f','#118ab2']),phase:rr(0,TAU)});
+  NPCS[i].tx=NPC_NAMES[i%NPC_NAMES.length]?NPCS[i].x:NPC_NAMES[i];NPCS[i].ty=NPC_NAMES[i%NPC_NAMES.length]?NPCS[i].y:NPC_NAMES[i];
+}
+const BIRDS=Array.from({length:26},()=>({x:rr(0,WORLD.w),y:rr(0,900),s:rr(.6,1.3),v:rr(22,48),phase:rr(0,TAU)}));
+const player={x:430,y:2115,vx:0,vy:0,angle:-Math.PI/2,walk:0,speed:0,inVehicle:false,energy:100};
+const cart={x:545,y:2075,angle:-.55,speed:0,color:'#d95d39'};
+const cam={x:player.x,y:player.y,zoom:1};
+const keys=new Set();let mouse={x:W/2,y:H/2,down:false};
+let started=false,paused=false,showMap=false,finished=false,soundOn=true,time=0,last=performance.now();
+let cores=0,stars=0,missionIndex=0,checkpoint=0,toast='',toastT=0,waypoint=null;
+let particles=[];
+const CHECKPOINTS=[{x:1450,y:1580,name:'Lakeshore Gate'},{x:2200,y:1240,name:'Hill Bend'},{x:2380,y:980,name:'Windmill Hill'},{x:2660,y:700,name:'Star Ridge'}];
+const MISSIONS=[
+ {title:'Gather the Lantern Cores',text:'Collect 5 glowing cores scattered along the Lantern Route.',target:()=>nearestCore()},
+ {title:'Wake the Windmill',text:'Carry the cores to Windmill Hill and press E at the great lantern.',target:()=>LANDMARKS[3]},
+ {title:'Ride the Lantern Route',text:'Drive the sun-cart through 4 glowing checkpoints to Star Ridge.',target:()=>CHECKPOINTS[checkpoint]||LANDMARKS[5]},
+ {title:'Light the Observatory',text:'Reach the Star Observatory and press E to light the valley beacon.',target:()=>LANDMARKS[5]},
+ {title:'Ember Vale is Lit',text:'Free roam: find valley stars, visit every landmark, and enjoy the route.',target:()=>LANDMARKS[1]}
+];
+function nearestCore(){let best=null,bd=1e9;for(const c of CORES)if(!c.taken){const d=dist(player,c);if(d<bd){bd=d;best=c}}return best||LANDMARKS[3]}
+function say(msg){toast=msg;toastT=4}
+let audio=null;
+function beep(freq=660,dur=.12,type='sine',gain=.05){
+  if(!soundOn)return;
+  try{
+    audio=audio||new (window.AudioContext||window.webkitAudioContext)();
+    const o=audio.createOscillator(),g=audio.createGain();o.type=type;o.frequency.value=freq;
+    g.gain.setValueAtTime(gain,audio.currentTime);g.gain.exponentialRampToValueAtTime(.0001,audio.currentTime+dur);
+    o.connect(g).connect(audio.destination);o.start();o.stop(audio.currentTime+dur);
+  }catch(e){}
+}
+function burst(x,y,color,n=24){for(let i=0;i<n;i++){const a=rr(0,TAU),v=rr(25,130);particles.push({x,y,vx:Math.cos(a)*v,vy:Math.sin(a)*v-35,life:rr(.5,1.2),max:1.2,color,s:rr(2,5)})}}
+
+addEventListener('keydown',e=>{
+  const k=e.key.toLowerCase();keys.add(k);
+  if(['arrowup','arrowdown','arrowleft','arrowright',' '].includes(k))e.preventDefault();
+  if(!started&&(k==='enter'||k===' '))started=true;
+  if(k==='p'||k==='escape')paused=!paused;
+  if(k==='m')showMap=!showMap;
+  if(k==='n'){soundOn=!soundOn;say(soundOn?'Sound on':'Sound off')}
+  if(k==='e')interact();
+  if(k==='r'&&finished)location.reload();
+});
+addEventListener('keyup',e=>keys.delete(e.key.toLowerCase()));
+canvas.addEventListener('mousemove',e=>{mouse.x=e.clientX;mouse.y=e.clientY});
+canvas.addEventListener('mousedown',e=>{
+  mouse.down=true;
+  if(!started){started=true;return}
+  const wx=cam.x+(e.clientX-W/2)/cam.zoom,wy=cam.y+(e.clientY-H/2)/cam.zoom;
+  waypoint={x:clamp(wx,30,WORLD.w-30),y:clamp(wy,30,WORLD.h-30)};
+  if(Math.hypot(wx-player.x,wy-player.y)<95)interact();
+});
+addEventListener('mouseup',()=>mouse.down=false);
+canvas.addEventListener('wheel',e=>{cam.zoom=clamp(cam.zoom+(e.deltaY<0?.08:-.08),.72,1.35)},{passive:true});
+
+function blocked(x,y,r=18){
+  if(x<35||y<35||x>WORLD.w-35||y>WORLD.h-35)return true;
+  if(inLake(x,y)&&!nearRoad(x,y,58))return true;
+  for(const h of HOUSES){if(Math.abs(x-h.x)<h.w/2+r*.55&&Math.abs(y-h.y)<h.h/2+r*.55)return true}
+  for(const t of TREES){if(Math.hypot(x-t.x,y-t.y)<15*t.s+r*.35)return true}
+  return false;
+}
+function moveEntity(e,dx,dy,r){
+  if(!blocked(e.x+dx,e.y,r))e.x+=dx;
+  if(!blocked(e.x,e.y+dy,r))e.y+=dy;
+}
+function interact(){
+  if(!started||paused)return;
+  if(player.inVehicle){player.inVehicle=false;player.x=cart.x+42;player.y=cart.y+24;cart.speed=0;say('You step out of the sun-cart.');beep(420,.1,'triangle');return}
+  if(dist(player,cart)<82){player.inVehicle=true;say('Sun-cart ready. W/S drive, A/D steer, E to step out.');beep(520,.14,'triangle');return}
+  const target=MISSIONS[missionIndex].target();
+  if(missionIndex===1&&dist(player,LANDMARKS[3])<150){
+    missionIndex=2;checkpoint=0;burst(LANDMARKS[3].x,LANDMARKS[3].y-90,'#ffd166',70);beep(784,.35,'sine',.08);
+    say('The windmill turns! Now ride the Lantern Route checkpoints.');return;
+  }
+  if(missionIndex===3&&dist(player,LANDMARKS[5])<170){
+    missionIndex=4;finished=true;burst(LANDMARKS[5].x,LANDMARKS[5].y-120,'#cdb4ff',110);burst(player.x,player.y,'#ffd166',70);
+    beep(880,.5,'sine',.09);setTimeout(()=>beep(1174,.6,'sine',.07),160);say('The observatory beacon lights Ember Vale!');return;
+  }
+  for(const n of NPCS)if(dist(player,n)<70){say(n.name+': “Follow the gold route — every landmark tells a story.”');beep(590,.09,'sine',.035);return}
+  if(target)say('Objective: '+MISSIONS[missionIndex].title+' — '+Math.round(dist(player,target))+'m');
+}
+function update(dt){
+  time+=dt;if(toastT>0)toastT-=dt;
+  for(const b of BIRDS){b.x+=b.v*dt;b.y+=Math.sin(time*2+b.phase)*8*dt;if(b.x>WORLD.w+80){b.x=-80;b.y=rr(80,900)}}
+  for(const n of NPCS){
+    n.t-=dt;
+    if(n.t<=0){n.t=rr(2.5,6);const home=pick(LANDMARKS);n.tx=clamp(n.x+rr(-260,260),60,WORLD.w-60);n.ty=clamp(n.y+rr(-190,190),60,WORLD.h-60);if(inLake(n.tx,n.ty)){n.tx=home.x;n.ty=home.y}}
+    const d=Math.hypot(n.tx-n.x,n.ty-n.y);
+    if(d>8){n.x+=(n.tx-n.x)/d*n.speed*dt;n.y+=(n.ty-n.y)/d*n.speed*dt;n.phase+=dt*7}
+  }
+  particles=particles.filter(p=>(p.life-=dt)>0);
+  for(const p of particles){p.x+=p.vx*dt;p.y+=p.vy*dt;p.vy+=95*dt}
+  if(!started||paused)return;
+  let ix=0,iy=0;
+  if(keys.has('a')||keys.has('arrowleft'))ix-=1;
+  if(keys.has('d')||keys.has('arrowright'))ix+=1;
+  if(keys.has('w')||keys.has('arrowup'))iy-=1;
+  if(keys.has('s')||keys.has('arrowdown'))iy+=1;
+  if(player.inVehicle){
+    const throttle=(keys.has('w')||keys.has('arrowup')?1:0)-(keys.has('s')||keys.has('arrowdown')?.55:0);
+    cart.speed=lerp(cart.speed,throttle*430,1-Math.pow(.12,dt));
+    if(keys.has(' '))cart.speed=lerp(cart.speed,0,1-Math.pow(.001,dt));
+    const steer=((keys.has('d')||keys.has('arrowright')?1:0)-(keys.has('a')||keys.has('arrowleft')?1:0));
+    cart.angle+=steer*dt*1.85*clamp(Math.abs(cart.speed)/220,0,1)*Math.sign(cart.speed||1);
+    const dx=Math.cos(cart.angle)*cart.speed*dt,dy=Math.sin(cart.angle)*cart.speed*dt;
+    const ox=cart.x,oy=cart.y;moveEntity(cart,dx,dy,30);
+    if(Math.abs(cart.x-ox)<Math.abs(dx)*.25&&Math.abs(cart.y-oy)<Math.abs(dy)*.25)cart.speed*=.45;
+    player.x=cart.x;player.y=cart.y;player.angle=cart.angle;player.speed=Math.abs(cart.speed);
+    if(Math.abs(cart.speed)>80&&rnd()<dt*18)particles.push({x:cart.x-Math.cos(cart.angle)*42,y:cart.y-Math.sin(cart.angle)*42+12,vx:rr(-18,18),vy:rr(-8,24),life:.55,max:.55,color:'#ffe8b6',s:rr(2,4)});
+  }else{
+    const len=Math.hypot(ix,iy)||1,sprint=keys.has('shift');
+    const speed=sprint?285:178;
+    player.speed=(ix||iy)?speed:0;
+    if(ix||iy){
+      player.angle=Math.atan2(iy,ix);player.walk+=dt*(sprint?13:9);
+      moveEntity(player,ix/len*speed*dt,iy/len*speed*dt,18);
+      player.energy=clamp(player.energy-(sprint?7*dt:-5*dt),15,100);
+    }else player.energy=clamp(player.energy+7*dt,0,100);
+  }
+  for(const c of CORES)if(!c.taken&&dist(player,c)<48){
+    c.taken=true;cores++;burst(c.x,c.y,'#ffd166',38);beep(740+cores*70,.22,'sine',.07);
+    say(c.name+' collected — '+cores+' / 5');
+    if(cores>=5&&missionIndex===0){missionIndex=1;say('All cores gathered! Take them to Windmill Hill.')}
+  }
+  for(const s of STARS)if(!s.taken&&dist(player,s)<38){s.taken=true;stars++;burst(s.x,s.y,'#fff3b0',16);beep(980,.13,'sine',.04)}
+  if(missionIndex===2){
+    const cp=CHECKPOINTS[checkpoint];
+    if(cp&&dist(player,cp)<92){
+      burst(cp.x,cp.y,'#7ee0ff',48);beep(660+checkpoint*90,.25,'triangle',.07);checkpoint++;
+      say(checkpoint>=CHECKPOINTS.length?'Route complete! Reach the Star Observatory.':'Checkpoint: '+cp.name+' ('+checkpoint+' / 4)');
+      if(checkpoint>=CHECKPOINTS.length)missionIndex=3;
+    }
+  }
+  cam.x=lerp(cam.x,player.x,1-Math.pow(.0015,dt));
+  cam.y=lerp(cam.y,player.y,1-Math.pow(.0015,dt));
+  cam.x=clamp(cam.x,W/(2*cam.zoom)-80,WORLD.w-W/(2*cam.zoom)+80);
+  cam.y=clamp(cam.y,H/(2*cam.zoom)-80,WORLD.h-H/(2*cam.zoom)+80);
+}
+function rrct(x,y,w,h,r){ctx.beginPath();ctx.roundRect(x,y,w,h,r)}
+function shadow(x,y,rx,ry,a=.22){ctx.save();ctx.fillStyle='rgba(18,42,32,'+a+')';ctx.beginPath();ctx.ellipse(x,y,rx,ry,0,0,TAU);ctx.fill();ctx.restore()}
+function text(str,x,y,size=16,color='#fff7df',align='left',weight='700',font='Georgia'){ctx.save();ctx.font=weight+' '+size+'px '+font+',serif';ctx.textAlign=align;ctx.textBaseline='middle';ctx.shadowColor='rgba(0,0,0,.45)';ctx.shadowBlur=4;ctx.fillStyle=color;ctx.fillText(str,x,y);ctx.restore()}
+function drawGround(){
+  const g=ctx.createLinearGradient(0,0,WORLD.w,WORLD.h);
+  g.addColorStop(0,'#79b56a');g.addColorStop(.38,'#5da464');g.addColorStop(.72,'#7fb069');g.addColorStop(1,'#4e9464');
+  ctx.fillStyle=g;ctx.fillRect(-200,-200,WORLD.w+400,WORLD.h+400);
+  const patches=[['#8fc97f',620,520,560,300],['#6aae6f',1500,900,760,420],['#93c47d',2600,620,620,360],['#5d9c68',900,2050,760,360],['#a7c957',2850,2050,560,330],['#86bb74',2050,2050,650,330]];
+  for(const p of patches){ctx.save();ctx.globalAlpha=.5;ctx.fillStyle=p[0];ctx.beginPath();ctx.ellipse(p[1],p[2],p[3],p[4],-.25,0,TAU);ctx.fill();ctx.restore()}
+  ctx.strokeStyle='rgba(38,96,58,.35)';ctx.lineWidth=2;ctx.beginPath();
+  for(const gr of GRASS){if(gr.x<cam.x-W/cam.zoom||gr.x>cam.x+W/cam.zoom||gr.y<cam.y-H/cam.zoom||gr.y>cam.y+H/cam.zoom)continue;ctx.moveTo(gr.x,gr.y);ctx.lineTo(gr.x+gr.a*8,gr.y-gr.s)}
+  ctx.stroke();
+  for(const f of FLOWERS){if(Math.abs(f.x-cam.x)>W/cam.zoom||Math.abs(f.y-cam.y)>H/cam.zoom)continue;ctx.fillStyle=f.c;ctx.beginPath();ctx.arc(f.x,f.y,f.s,0,TAU);ctx.fill()}
+  // River from Moonfall Falls to Crystal Lake
+  ctx.save();ctx.lineCap='round';ctx.lineJoin='round';
+  ctx.strokeStyle='#4fb3d9';ctx.lineWidth=74;ctx.beginPath();ctx.moveTo(1640,430);ctx.bezierCurveTo(1580,760,1780,980,1850,1240);ctx.stroke();
+  ctx.strokeStyle='rgba(190,242,255,.75)';ctx.lineWidth=18;ctx.setLineDash([42,58]);ctx.lineDashOffset=-time*55;ctx.beginPath();ctx.moveTo(1640,430);ctx.bezierCurveTo(1580,760,1780,980,1850,1240);ctx.stroke();ctx.restore();
+  // Crystal Lake
+  ctx.save();shadow(1850,1532,438,252,.18);
+  const lg=ctx.createRadialGradient(1700,1400,60,1850,1510,470);lg.addColorStop(0,'#a8ecff');lg.addColorStop(.55,'#4fb3d9');lg.addColorStop(1,'#2176a5');
+  ctx.fillStyle=lg;ctx.beginPath();ctx.ellipse(1850,1510,430,250,-.08,0,TAU);ctx.fill();
+  ctx.strokeStyle='rgba(255,255,255,.55)';ctx.lineWidth=3;
+  for(let i=0;i<7;i++){ctx.beginPath();ctx.ellipse(1850,1510,90+i*48,48+i*27,-.08,time*.25+i,time*.25+i+2.2);ctx.stroke()}
+  ctx.fillStyle='rgba(255,255,255,.8)';
+  for(let i=0;i<28;i++){const x=1500+((i*137)%700),y=1330+((i*83)%340);ctx.globalAlpha=.35+.35*Math.sin(time*3+i);ctx.fillRect(x,y,18,3)}
+  ctx.restore();
+  // Beach and port water
+  ctx.save();ctx.fillStyle='#f2d492';ctx.beginPath();ctx.ellipse(330,2180,430,230,-.35,0,TAU);ctx.fill();
+  const pg=ctx.createLinearGradient(0,2050,700,2500);pg.addColorStop(0,'#57b8d6');pg.addColorStop(1,'#176b87');
+  ctx.fillStyle=pg;ctx.beginPath();ctx.ellipse(120,2380,560,300,-.2,0,TAU);ctx.fill();
+  ctx.strokeStyle='rgba(255,255,255,.65)';ctx.lineWidth=4;for(let i=0;i<5;i++){ctx.beginPath();ctx.ellipse(120,2380,180+i*75,80+i*38,-.2,3.4,5.7);ctx.stroke()}
+  ctx.restore();
+}
+function drawRoads(){
+  ctx.save();ctx.lineCap='round';ctx.lineJoin='round';
+  for(const road of ROADS){
+    ctx.strokeStyle='rgba(92,64,42,.55)';ctx.lineWidth=76;path(road);ctx.stroke();
+    ctx.strokeStyle='#c9a876';ctx.lineWidth=62;path(road);ctx.stroke();
+    ctx.strokeStyle='#dec08d';ctx.lineWidth=48;path(road);ctx.stroke();
+    ctx.strokeStyle='rgba(255,247,223,.72)';ctx.lineWidth=4;ctx.setLineDash([26,34]);path(road);ctx.stroke();ctx.setLineDash([]);
+  }
+  // Glowing objective route
+  const target=MISSIONS[missionIndex].target();
+  if(target){
+    ctx.strokeStyle='rgba(255,184,77,.28)';ctx.lineWidth=17;ctx.setLineDash([4,30]);ctx.lineDashOffset=-time*90;
+    ctx.beginPath();ctx.moveTo(player.x,player.y);ctx.quadraticCurveTo((player.x+target.x)/2,(player.y+target.y)/2-90,target.x,target.y);ctx.stroke();
+    ctx.strokeStyle='#ffd166';ctx.lineWidth=5;ctx.stroke();ctx.setLineDash([]);
+    const pulse=1+Math.sin(time*5)*.12;ctx.strokeStyle='rgba(255,209,102,.9)';ctx.lineWidth=5;
+    ctx.beginPath();ctx.arc(target.x,target.y,52*pulse,0,TAU);ctx.stroke();
+    ctx.fillStyle='#ffd166';ctx.beginPath();ctx.moveTo(target.x,target.y-92+Math.sin(time*4)*7);ctx.lineTo(target.x-17,target.y-122+Math.sin(time*4)*7);ctx.lineTo(target.x+17,target.y-122+Math.sin(time*4)*7);ctx.closePath();ctx.fill();
+  }
+  if(waypoint){ctx.strokeStyle='#fff';ctx.lineWidth=3;ctx.beginPath();ctx.arc(waypoint.x,waypoint.y,18+Math.sin(time*6)*3,0,TAU);ctx.stroke();text('◆',waypoint.x,waypoint.y,20,'#fff','center')}
+  ctx.restore();
+}
+function path(points){ctx.beginPath();ctx.moveTo(points[0].x,points[0].y);for(let i=1;i<points.length-1;i++){const mx=(points[i].x+points[i+1].x)/2,my=(points[i].y+points[i+1].y)/2;ctx.quadraticCurveTo(points[i].x,points[i].y,mx,my)}ctx.lineTo(points[points.length-1].x,points[points.length-1].y)}
+function drawHouse(h){
+  ctx.save();ctx.translate(h.x,h.y);ctx.rotate(h.rot);shadow(8,h.h/2+10,h.w*.58,20,.25);
+  ctx.fillStyle=h.wall;rrct(-h.w/2,-h.h/2,h.w,h.h,9);ctx.fill();
+  ctx.strokeStyle='rgba(92,64,42,.35)';ctx.lineWidth=3;ctx.stroke();
+  ctx.fillStyle=h.roof;ctx.beginPath();ctx.moveTo(-h.w/2-15,-h.h/2+8);ctx.lineTo(0,-h.h/2-48);ctx.lineTo(h.w/2+15,-h.h/2+8);ctx.closePath();ctx.fill();
+  ctx.fillStyle='rgba(255,255,255,.22)';ctx.beginPath();ctx.moveTo(0,-h.h/2-48);ctx.lineTo(h.w/2+15,-h.h/2+8);ctx.lineTo(0,-h.h/2+8);ctx.closePath();ctx.fill();
+  ctx.fillStyle='#6b4226';rrct(-13,h.h/2-42,26,42,12);ctx.fill();
+  ctx.fillStyle='#ffe8a3';rrct(-h.w/2+14,-12,22,24,4);ctx.fill();rrct(h.w/2-36,-12,22,24,4);ctx.fill();
+  ctx.strokeStyle='#8a5a44';ctx.lineWidth=3;ctx.strokeRect(-h.w/2+14,-12,22,24);ctx.strokeRect(h.w/2-36,-12,22,24);
+  if(h.chimney){ctx.fillStyle='#8d6e63';ctx.fillRect(h.w/4,-h.h/2-38,18,34);ctx.fillStyle='rgba(255,255,255,.55)';for(let i=0;i<3;i++){ctx.beginPath();ctx.arc(h.w/4+9+Math.sin(time*2+i)*5,-h.h/2-48-i*17,7+i*4,0,TAU);ctx.fill()}}
+  if(h.observatory){
+    ctx.fillStyle='#d9d2ff';ctx.beginPath();ctx.arc(0,-h.h/2-28,58,Math.PI,0);ctx.fill();
+    ctx.strokeStyle='#4a4e8f';ctx.lineWidth=7;ctx.beginPath();ctx.moveTo(8,-h.h/2-62);ctx.lineTo(92,-h.h/2-122);ctx.stroke();
+    ctx.fillStyle=finished?'#fff3b0':'#8f86c9';ctx.beginPath();ctx.arc(0,-h.h/2-92,finished?17:9,0,TAU);ctx.fill();
+    if(finished){const g=ctx.createRadialGradient(0,-h.h/2-92,5,0,-h.h/2-92,230);g.addColorStop(0,'rgba(255,243,176,.75)');g.addColorStop(1,'rgba(255,243,176,0)');ctx.fillStyle=g;ctx.beginPath();ctx.arc(0,-h.h/2-92,230,0,TAU);ctx.fill()}
+  }
+  if(h.windmill){
+    ctx.save();ctx.translate(0,-h.h/2-58);ctx.rotate(time*.65);
+    for(let i=0;i<4;i++){ctx.rotate(Math.PI/2);ctx.fillStyle='#fff7df';ctx.beginPath();ctx.moveTo(0,0);ctx.lineTo(18,-104);ctx.lineTo(48,-96);ctx.lineTo(14,-8);ctx.closePath();ctx.fill();ctx.strokeStyle='#b08968';ctx.stroke()}
+    ctx.restore();ctx.fillStyle='#ffd166';ctx.beginPath();ctx.arc(0,-h.h/2-58,15,0,TAU);ctx.fill();
+  }
+  ctx.restore();
+}
+function drawTree(t){
+  const sway=Math.sin(time*1.4+t.phase)*2;shadow(t.x+8,t.y+18,34*t.s,12*t.s,.2);
+  ctx.fillStyle='#6b4226';ctx.fillRect(t.x-6*t.s,t.y-8*t.s,12*t.s,38*t.s);
+  if(t.pine){
+    for(let i=0;i<3;i++){ctx.fillStyle=i?'#1f6f4a':'#17614f';ctx.beginPath();const w=(58-i*13)*t.s,y=t.y-(28+i*34)*t.s;ctx.moveTo(t.x+sway,y-58*t.s);ctx.lineTo(t.x-w,y+22*t.s);ctx.lineTo(t.x+w,y+22*t.s);ctx.closePath();ctx.fill()}
+  }else{
+    const blobs=[[-28,-48,38],[26,-52,42],[0,-84,50],[-4,-34,44]];
+    for(const b of blobs){ctx.fillStyle=t.tone;ctx.beginPath();ctx.arc(t.x+b[0]*t.s+sway,t.y+b[1]*t.s,b[2]*t.s,0,TAU);ctx.fill()}
+    ctx.fillStyle='rgba(255,255,255,.18)';ctx.beginPath();ctx.arc(t.x-16*t.s,t.y-82*t.s,25*t.s,0,TAU);ctx.fill();
+    ctx.fillStyle='#ff8fab';for(let i=0;i<5;i++){ctx.beginPath();ctx.arc(t.x+Math.sin(i*2.4+t.phase)*38*t.s,t.y-55*t.s+Math.cos(i*1.7)*28*t.s,4*t.s,0,TAU);ctx.fill()}
+  }
+}
+function drawLandmarkLabels(){
+  for(const l of LANDMARKS){
+    if(Math.abs(l.x-cam.x)>W/cam.zoom+180||Math.abs(l.y-cam.y)>H/cam.zoom+180)continue;
+    ctx.save();ctx.globalAlpha=.92;ctx.fillStyle='rgba(16,37,31,.72)';const w=ctx.measureText(l.name).width;
+    rrct(l.x-86,l.y-132,172,38,19);ctx.fill();ctx.strokeStyle=l.color;ctx.lineWidth=2;ctx.stroke();
+    text(l.icon+' '+l.name,l.x,l.y-112,17,'#fff7df','center');ctx.restore();
+  }
+}
+function drawPickups(){
+  for(const s of STARS)if(!s.taken){const y=s.y+Math.sin(time*3+s.phase)*5;ctx.save();ctx.translate(s.x,y);ctx.rotate(time*1.5+s.phase);ctx.fillStyle='#fff3b0';ctx.shadowColor='#ffd166';ctx.shadowBlur=16;star(0,0,5,13,6);ctx.fill();ctx.restore()}
+  for(const c of CORES)if(!c.taken){
+    const y=c.y+Math.sin(time*3.4)*8,g=ctx.createRadialGradient(c.x,y,2,c.x,y,58);g.addColorStop(0,'rgba(255,209,102,.95)');g.addColorStop(1,'rgba(255,209,102,0)');
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(c.x,y,58,0,TAU);ctx.fill();
+    ctx.save();ctx.translate(c.x,y);ctx.rotate(Math.sin(time*2)*.18);ctx.fillStyle='#ffb84d';rrct(-17,-25,34,50,12);ctx.fill();ctx.fillStyle='#fff3b0';rrct(-10,-16,20,32,8);ctx.fill();ctx.strokeStyle='#7f5539';ctx.lineWidth=4;rrct(-17,-25,34,50,12);ctx.stroke();ctx.beginPath();ctx.arc(0,-31,10,Math.PI,0);ctx.stroke();ctx.restore();
+    text(c.name,c.x,y+48,14,'#fff7df','center');
+  }
+  if(missionIndex===2)CHECKPOINTS.forEach((cp,i)=>{
+    ctx.save();ctx.globalAlpha=i<checkpoint?.35:1;ctx.strokeStyle=i===checkpoint?'#7ee0ff':'#ffffff';ctx.lineWidth=7;
+    ctx.beginPath();ctx.arc(cp.x,cp.y,64+Math.sin(time*4+i)*5,0,TAU);ctx.stroke();
+    text(String(i+1),cp.x,cp.y,34,'#fff','center');text(cp.name,cp.x,cp.y+88,16,'#fff7df','center');ctx.restore();
+  });
+}
+function star(x,y,points,outer,inner){ctx.beginPath();for(let i=0;i<points*2;i++){const r=i%2?inner:outer,a=i*Math.PI/points-Math.PI/2;const px=x+Math.cos(a)*r,py=y+Math.sin(a)*r;i?ctx.lineTo(px,py):ctx.moveTo(px,py)}ctx.closePath()}
+function drawPerson(x,y,angle,color,walk=0,isPlayer=false,name=''){
+  shadow(x,y+24,24,9,.28);
+  const bob=Math.abs(Math.sin(walk))*4,leg=Math.sin(walk)*13;
+  ctx.save();ctx.translate(x,y-bob);
+  ctx.strokeStyle='#334155';ctx.lineWidth=9;ctx.lineCap='round';
+  ctx.beginPath();ctx.moveTo(-7,12);ctx.lineTo(-9+leg,34);ctx.moveTo(8,12);ctx.lineTo(10-leg,34);ctx.stroke();
+  ctx.fillStyle=color;rrct(-19,-22,38,42,15);ctx.fill();
+  ctx.fillStyle='rgba(255,255,255,.28)';rrct(-19,-22,16,42,15);ctx.fill();
+  ctx.strokeStyle=color;ctx.lineWidth=10;ctx.beginPath();ctx.moveTo(-18,-10);ctx.lineTo(-28,10-leg*.5);ctx.moveTo(18,-10);ctx.lineTo(28,10+leg*.5);ctx.stroke();
+  ctx.fillStyle='#f2c29b';ctx.beginPath();ctx.arc(0,-38,17,0,TAU);ctx.fill();
+  ctx.fillStyle=isPlayer?'#243b53':'#5b3a29';ctx.beginPath();ctx.arc(0,-45,17,Math.PI,TAU);ctx.fill();
+  if(isPlayer){
+    ctx.fillStyle='#ffd166';ctx.beginPath();ctx.arc(0,-58,10,Math.PI,0);ctx.fill();ctx.fillRect(-19,-58,38,6);
+    const lx=Math.cos(angle)*34,ly=-8+Math.sin(angle)*22;
+    ctx.strokeStyle='#7f5539';ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(20,-4);ctx.lineTo(lx,ly);ctx.stroke();
+    const g=ctx.createRadialGradient(lx,ly+12,2,lx,ly+12,62);g.addColorStop(0,'rgba(255,209,102,.8)');g.addColorStop(1,'rgba(255,209,102,0)');
+    ctx.fillStyle=g;ctx.beginPath();ctx.arc(lx,ly+12,62,0,TAU);ctx.fill();
+    ctx.fillStyle='#ffb84d';rrct(lx-9,ly,18,25,6);ctx.fill();ctx.fillStyle='#fff3b0';rrct(lx-5,ly+5,10,15,4);ctx.fill();
+  }
+  ctx.restore();
+  if(name)text(name,x,y-72,13,'rgba(255,247,223,.92)','center');
+}
+function drawCart(){
+  ctx.save();ctx.translate(cart.x,cart.y);ctx.rotate(cart.angle);shadow(4,28,58,18,.3);
+  ctx.fillStyle='#263238';for(const p of [[-34,-27],[34,-27],[-34,27],[34,27]]){ctx.beginPath();ctx.arc(p[0],p[1],15,0,TAU);ctx.fill();ctx.fillStyle='#cfd8dc';ctx.beginPath();ctx.arc(p[0],p[1],6,0,TAU);ctx.fill();ctx.fillStyle='#263238'}
+  const g=ctx.createLinearGradient(-55,0,60,0);g.addColorStop(0,'#b84a39');g.addColorStop(.55,'#e76f51');g.addColorStop(1,'#f4a261');
+  ctx.fillStyle=g;rrct(-56,-34,112,68,24);ctx.fill();ctx.strokeStyle='#7f5539';ctx.lineWidth=4;ctx.stroke();
+  ctx.fillStyle='#ffe8b6';rrct(-18,-27,48,54,16);ctx.fill();
+  ctx.fillStyle='#8ecae6';rrct(8,-22,24,44,10);ctx.fill();
+  ctx.fillStyle='#ffd166';ctx.beginPath();ctx.arc(54,-20,8,0,TAU);ctx.arc(54,20,8,0,TAU);ctx.fill();
+  ctx.fillStyle='#fff7df';rrct(-50,-8,24,16,7);ctx.fill();
+  ctx.restore();
+  if(!player.inVehicle&&dist(player,cart)<150)text('E — Drive the sun-cart',cart.x,cart.y-76,17,'#fff7df','center');
+}
+function panel(x,y,w,h,r=18){ctx.save();ctx.fillStyle='rgba(13,35,30,.78)';rrct(x,y,w,h,r);ctx.fill();ctx.strokeStyle='rgba(255,209,102,.55)';ctx.lineWidth=2;ctx.stroke();ctx.restore()}
+function wrap(str,x,y,maxW,size=17,color='#fff7df',lh=23){
+  ctx.save();ctx.font='600 '+size+'px Georgia,serif';ctx.fillStyle=color;ctx.textBaseline='middle';
+  const words=str.split(' ');let line='',yy=y;
+  for(const word of words){const test=line?line+' '+word:word;if(ctx.measureText(test).width>maxW&&line){ctx.fillText(line,x,yy);line=word;yy+=lh}else line=test}
+  if(line)ctx.fillText(line,x,yy);ctx.restore();return yy;
+}
+function drawHUD(){
+  const m=MISSIONS[missionIndex],target=m.target();
+  panel(22,22,356,124);
+  text('✦ EMBER VALE',42,48,24,'#ffd166');
+  text(m.title,42,82,21,'#ffffff');
+  wrap(m.text,42,108,316,15,'#e9f5db',20);
+  panel(W-362,22,340,124);
+  text('LANTERN CORES  '+cores+' / 5',W-342,48,19,'#ffd166');
+  text('VALLEY STARS  '+stars+' / '+STARS.length,W-342,78,17,'#fff7df');
+  text(player.inVehicle?'SUN-CART':'ON FOOT',W-342,106,16,'#a8ecff');
+  text(Math.round(player.speed)+' pace',W-220,106,16,'#ffffff');
+  ctx.fillStyle='rgba(255,255,255,.18)';rrct(W-342,124,300,10,5);ctx.fill();
+  ctx.fillStyle='#8ce99a';rrct(W-342,124,300*player.energy/100,10,5);ctx.fill();
+  if(target){
+    const dx=target.x-player.x,dy=target.y-player.y,ang=Math.atan2(dy,dx);
+    panel(W/2-150,22,300,58,29);
+    ctx.save();ctx.translate(W/2-112,51);ctx.rotate(ang);ctx.fillStyle='#ffd166';ctx.beginPath();ctx.moveTo(18,0);ctx.lineTo(-12,-11);ctx.lineTo(-6,0);ctx.lineTo(-12,11);ctx.closePath();ctx.fill();ctx.restore();
+    text(Math.round(Math.hypot(dx,dy))+'m to objective',W/2+18,51,18,'#fff7df','center');
+  }
+  drawMinimap(W-252,H-252,220,220);
+  panel(22,H-92,560,70);
+  text('WASD move · Shift sprint · E drive · M map · Click waypoint',42,H-57,16,'#fff7df');
+  if(toastT>0){panel(W/2-330,H-158,660,54,27);text(toast,W/2,H-131,18,'#fff7df','center')}
+  if(paused){ctx.fillStyle='rgba(8,24,20,.62)';ctx.fillRect(0,0,W,H);text('Paused',W/2,H/2-20,58,'#ffd166','center');text('Press P or Esc to continue',W/2,H/2+34,22,'#fff7df','center')}
+  if(finished){panel(W/2-330,104,660,92);text('☾ The valley beacon is lit!',W/2,136,30,'#ffd166','center');text('Free roam unlocked — press R to play again',W/2,172,18,'#fff7df','center')}
+}
+function drawMinimap(x,y,w,h){
+  panel(x-10,y-34,w+20,h+46,20);text('EMBER VALE MAP',x+w/2,y-16,15,'#ffd166','center');
+  ctx.save();rrct(x,y,w,h,14);ctx.clip();
+  ctx.fillStyle='#79b56a';ctx.fillRect(x,y,w,h);
+  const sx=w/WORLD.w,sy=h/WORLD.h;
+  ctx.fillStyle='#4fb3d9';ctx.beginPath();ctx.ellipse(x+1850*sx,y+1510*sy,430*sx,250*sy,-.08,0,TAU);ctx.fill();
+  ctx.strokeStyle='#dec08d';ctx.lineWidth=5;ctx.lineCap='round';
+  for(const road of ROADS){ctx.beginPath();road.forEach((p,i)=>i?ctx.lineTo(x+p.x*sx,y+p.y*sy):ctx.moveTo(x+p.x*sx,y+p.y*sy));ctx.stroke()}
+  const target=MISSIONS[missionIndex].target();
+  if(target){ctx.strokeStyle='#ffd166';ctx.lineWidth=3;ctx.setLineDash([6,6]);ctx.beginPath();ctx.moveTo(x+player.x*sx,y+player.y*sy);ctx.lineTo(x+target.x*sx,y+target.y*sy);ctx.stroke();ctx.setLineDash([]);
+    ctx.fillStyle='#ffd166';ctx.beginPath();ctx.arc(x+target.x*sx,y+target.y*sy,7+Math.sin(time*5)*2,0,TAU);ctx.fill()}
+  for(const l of LANDMARKS){ctx.fillStyle=l.color;ctx.beginPath();ctx.arc(x+l.x*sx,y+l.y*sy,5,0,TAU);ctx.fill()}
+  for(const c of CORES)if(!c.taken){ctx.fillStyle='#fff3b0';ctx.beginPath();ctx.arc(x+c.x*sx,y+c.y*sy,4,0,TAU);ctx.fill()}
+  ctx.save();ctx.translate(x+player.x*sx,y+player.y*sy);ctx.rotate(player.angle);ctx.fillStyle='#ffffff';ctx.strokeStyle='#10251f';ctx.lineWidth=2;
+  ctx.beginPath();ctx.moveTo(11,0);ctx.lineTo(-8,-7);ctx.lineTo(-4,0);ctx.lineTo(-8,7);ctx.closePath();ctx.fill();ctx.stroke();ctx.restore();
+  ctx.restore();
+}
+function drawFullMap(){
+  ctx.fillStyle='rgba(8,24,20,.82)';ctx.fillRect(0,0,W,H);
+  let mw=Math.min(W-120,920),mh=mw*WORLD.h/WORLD.w;if(mh>H-170){mh=H-170;mw=mh*WORLD.w/WORLD.h}const x=(W-mw)/2,y=(H-mh)/2+24;
+  panel(x-18,y-62,mw+36,mh+92,24);text('Ember Vale — The Lantern Route',W/2,y-34,34,'#ffd166','center');
+  ctx.save();rrct(x,y,mw,mh,18);ctx.clip();ctx.fillStyle='#79b56a';ctx.fillRect(x,y,mw,mh);
+  const sx=mw/WORLD.w,sy=mh/WORLD.h;
+  ctx.fillStyle='#4fb3d9';ctx.beginPath();ctx.ellipse(x+1850*sx,y+1510*sy,430*sx,250*sy,-.08,0,TAU);ctx.fill();
+  ctx.strokeStyle='#dec08d';ctx.lineWidth=9;ctx.lineCap='round';
+  for(const road of ROADS){ctx.beginPath();road.forEach((p,i)=>i?ctx.lineTo(x+p.x*sx,y+p.y*sy):ctx.moveTo(x+p.x*sx,y+p.y*sy));ctx.stroke()}
+  const target=MISSIONS[missionIndex].target();
+  if(target){ctx.strokeStyle='#ffd166';ctx.lineWidth=5;ctx.setLineDash([12,12]);ctx.beginPath();ctx.moveTo(x+player.x*sx,y+player.y*sy);ctx.lineTo(x+target.x*sx,y+target.y*sy);ctx.stroke();ctx.setLineDash([])}
+  for(const l of LANDMARKS){ctx.fillStyle=l.color;ctx.beginPath();ctx.arc(x+l.x*sx,y+l.y*sy,9,0,TAU);ctx.fill();text(l.name,x+l.x*sx,y+l.y*sy-24,16,'#10251f','center')}
+  ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(x+player.x*sx,y+player.y*sy,10,0,TAU);ctx.fill();text('YOU',x+player.x*sx,y+player.y*sy+28,15,'#10251f','center');
+  ctx.restore();text('Press M to close map',W/2,y+mh+34,18,'#fff7df','center');
+}
+function drawTitle(){
+  const g=ctx.createLinearGradient(0,0,0,H);g.addColorStop(0,'rgba(8,32,38,.18)');g.addColorStop(.62,'rgba(8,32,38,.08)');g.addColorStop(1,'rgba(8,24,20,.72)');
+  ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+  panel(W/2-430,H/2-178,860,356,30);
+  text('EMBER VALE',W/2,H/2-112,72,'#ffd166','center','800');
+  text('THE LANTERN ROUTE',W/2,H/2-48,28,'#a8ecff','center','700');
+  wrap('Cross a living valley on foot or by sun-cart. Gather five lantern cores, wake the windmill, ride the glowing route, and light the Star Observatory.',W/2-330,H/2+2,660,21,'#fff7df',30);
+  text('Click or press Enter to begin',W/2,H/2+104,25,'#ffffff','center');
+  text('WASD move · E drive/interact · M map · Mouse waypoint',W/2,H/2+142,17,'#c8f169','center');
+}
+function render(){
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  ctx.fillStyle='#79b56a';ctx.fillRect(0,0,W,H);
+  ctx.save();ctx.translate(W/2,H/2);ctx.scale(cam.zoom,cam.zoom);ctx.translate(-cam.x,-cam.y);
+  drawGround();drawRoads();
+  for(const r of ROCKS){if(Math.abs(r.x-cam.x)>W/cam.zoom+80||Math.abs(r.y-cam.y)>H/cam.zoom+80)continue;shadow(r.x,r.y+r.s*.5,r.s,r.s*.35,.18);ctx.fillStyle='#8d99ae';ctx.beginPath();ctx.ellipse(r.x,r.y,r.s,r.s*.68,r.rot,0,TAU);ctx.fill();ctx.fillStyle='rgba(255,255,255,.25)';ctx.beginPath();ctx.ellipse(r.x-r.s*.25,r.y-r.s*.2,r.s*.45,r.s*.25,r.rot,0,TAU);ctx.fill()}
+  for(const l of LAMPS){if(Math.abs(l.x-cam.x)>W/cam.zoom+60||Math.abs(l.y-cam.y)>H/cam.zoom+60)continue;ctx.strokeStyle='#5b3a29';ctx.lineWidth=5;ctx.beginPath();ctx.moveTo(l.x,l.y+28);ctx.lineTo(l.x,l.y-34);ctx.stroke();const g=ctx.createRadialGradient(l.x,l.y-42,2,l.x,l.y-42,42);g.addColorStop(0,'rgba(255,209,102,.9)');g.addColorStop(1,'rgba(255,209,102,0)');ctx.fillStyle=g;ctx.beginPath();ctx.arc(l.x,l.y-42,42,0,TAU);ctx.fill();ctx.fillStyle='#ffd166';ctx.beginPath();ctx.arc(l.x,l.y-42,8,0,TAU);ctx.fill()}
+  const drawables=[];
+  for(const h of HOUSES)drawables.push({y:h.y+h.h/2,fn:()=>drawHouse(h)});
+  for(const t of TREES)if(Math.abs(t.x-cam.x)<W/cam.zoom+140&&Math.abs(t.y-cam.y)<H/cam.zoom+180)drawables.push({y:t.y+24,fn:()=>drawTree(t)});
+  for(const n of NPCS)drawables.push({y:n.y+34,fn:()=>drawPerson(n.x,n.y,0,n.color,n.phase,false,dist(player,n)<260?n.name:'')});
+  drawables.push({y:cart.y+36,fn:drawCart});
+  if(!player.inVehicle)drawables.push({y:player.y+36,fn:()=>drawPerson(player.x,player.y,player.angle,'#2a9d8f',player.walk,true,'')});
+  else drawables.push({y:cart.y+38,fn:()=>drawPerson(cart.x-4,cart.y-18,cart.angle,'#2a9d8f',0,true,'')});
+  drawables.sort((a,b)=>a.y-b.y).forEach(d=>d.fn());
+  drawPickups();drawLandmarkLabels();
+  for(const p of particles){ctx.globalAlpha=clamp(p.life/p.max,0,1);ctx.fillStyle=p.color;ctx.beginPath();ctx.arc(p.x,p.y,p.s,0,TAU);ctx.fill()}ctx.globalAlpha=1;
+  for(const b of BIRDS){if(Math.abs(b.x-cam.x)>W/cam.zoom+80)continue;ctx.strokeStyle='rgba(16,37,31,.72)';ctx.lineWidth=3;ctx.beginPath();const flap=Math.sin(time*10+b.phase)*7;ctx.moveTo(b.x-15*b.s,b.y+flap);ctx.quadraticCurveTo(b.x,b.y-8*b.s,b.x,b.y);ctx.quadraticCurveTo(b.x,b.y-8*b.s,b.x+15*b.s,b.y+flap);ctx.stroke()}
+  ctx.restore();
+  const vg=ctx.createRadialGradient(W/2,H/2,H*.35,W/2,H/2,H*.95);vg.addColorStop(0,'rgba(0,0,0,0)');vg.addColorStop(1,'rgba(8,24,20,.28)');
+  ctx.fillStyle=vg;ctx.fillRect(0,0,W,H);
+  drawHUD();
+  if(showMap)drawFullMap();
+  if(!started)drawTitle();
+}
+function frame(now){
+  const dt=Math.min(.033,(now-last)/1000||.016);last=now;
+  update(dt);render();requestAnimationFrame(frame);
+}
+/* Screenshot / test hooks: real game states, also handy for automated checks. */
+const params=new URLSearchParams(location.search);
+function setShot(n){
+  started=true;paused=false;showMap=false;
+  if(n===1){player.x=430;player.y=2115;cart.x=545;cart.y=2075;player.inVehicle=false;missionIndex=0;cam.x=560;cam.y=2040;cam.zoom=1.02;say('Gather the five Lantern Cores along the glowing route.')}
+  if(n===2){CORES.forEach(c=>c.taken=true);cores=5;missionIndex=2;checkpoint=1;player.inVehicle=true;cart.x=2050;cart.y=1370;cart.angle=-.72;player.x=cart.x;player.y=cart.y;player.angle=cart.angle;cam.x=2110;cam.y=1320;cam.zoom=.96;say('Ride the Lantern Route through every checkpoint.')}
+  if(n===3){missionIndex=1;cores=5;CORES.forEach(c=>c.taken=true);player.inVehicle=false;player.x=2260;player.y=1085;cart.x=2180;cart.y=1160;cam.x=2320;cam.y=1010;cam.zoom=1.0;say('Wake the windmill with the five cores.')}
+  if(n===4){missionIndex=3;cores=5;checkpoint=4;player.inVehicle=false;player.x=2780;player.y=610;cart.x=2700;cart.y=680;cam.x=2860;cam.y=520;cam.zoom=.98;showMap=true;say('Light the Star Observatory beacon.')}
+  toastT=99;
+}
+if(params.has('shot'))setShot(Number(params.get('shot'))||1);
+if(params.has('autostart'))started=true;
+window.__emberVale={player,cart,CORES,CHECKPOINTS,get missionIndex(){return missionIndex},get cores(){return cores},interact,setShot,
+  test(){
+    const before={x:player.x,y:player.y};started=true;keys.add('d');update(.25);keys.delete('d');
+    const moved=Math.hypot(player.x-before.x,player.y-before.y)>5;
+    player.x=CORES[0].x;player.y=CORES[0].y;update(.016);
+    const collected=CORES[0].taken&&cores>=1;
+    player.x=cart.x;player.y=cart.y;player.inVehicle=false;interact();const driving=player.inVehicle;interact();
+    return {moved,collected,driving,mission:MISSIONS[missionIndex].title,landmarks:LANDMARKS.length,world:WORLD};
+  }};
+if(params.has('test')){
+  const result=window.__emberVale.test();
+  document.body.dataset.test=JSON.stringify(result);
+  const pre=document.createElement('pre');pre.id='test-result';pre.textContent=JSON.stringify(result);pre.style.display='none';document.body.appendChild(pre);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
